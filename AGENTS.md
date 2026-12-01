@@ -211,19 +211,26 @@ future teams that work without Claude Code.
   or non-numeric versions, and conflicting major/minor lines instead of assigning blindly.
   Regenerate the provider's lock after changing its source version without upgrading dependencies;
   do not change consumer locks as part of baseline reconciliation.
-- The committed source version is the package version. After a library Story merges into
-  `develop`, the owner's pipeline may publish that exact merged revision when its version is
-  newer than CodeArtifact's highest allocated numeric version across all statuses. Equal or
-  older versions upload nothing;
+- The committed source version is the package version, and only a library's release sets it; no
+  other change does. In the owner's pipeline the release is part of building the Story's one
+  release Task, and it waits for no Story. After the release's pull request merges into `develop`,
+  that Task's build publishes exactly the merged commit when its version is newer than
+  CodeArtifact's highest allocated numeric version across all statuses. An equal or older version
+  uploads nothing and proves nothing about its content;
   equal-version retries verify provenance before completing missing tag operations, and
-  conflicting content fails visibly. No unmerged Story, `main`, release branch or tag triggers package publication.
-- Publishing a package does not deploy a Lambda Layer, function, service or infrastructure.
-  No branch merge triggers an AWS Dev deployment; deployment needs separate owner authorization.
+  conflicting content fails visibly. Code is available only when the version's tag on `develop`
+  contains its commit and CodeArtifact reports that version Published; the release Task closes
+  only on that proof. No unmerged branch, `main` or tag triggers package publication.
+- "Deploy" means deploy to AWS. Publishing a package is not a deployment, and whether a repository
+  publishes one has no effect on whether it deploys. Publishing does not deploy a Lambda Layer,
+  function, service or infrastructure, and neither a merge nor a publication triggers an AWS Dev
+  deployment. The owner's pipeline deploys a Story's repository to AWS Dev when all the Story's
+  Tasks are done; any other deployment needs separate owner authorization.
 - Consumers retain compatible dependency declarations and deliberately update their exact
   `uv.lock` versions with `uv lock --upgrade-package <library>` after publication. Publishing
   does not change consumer locks or deployments.
-- A consumer Story requiring a new package depends on the provider Story merging into develop
-  and successful publication. Never point a consumer lock at an unpublished version.
+- A consumer Task that requires a new package depends on the provider's release Task, never on a
+  Story. Never point a consumer lock at an unpublished version.
 
 ### Git flow
 
