@@ -10,7 +10,9 @@ caller checks with one definition. Usage:
 
 Each check runs in the repository's own environment: Python tools against the repository's
 `.venv` (the primary working tree's when a worktree has none), Node tools from its
-`node_modules`. Exit status: 0 clean, 1 findings, 2 usage error. Findings go to stdout.
+`node_modules`. Exit status: 0 clean, 1 findings, 2 usage error, 3 when a check could not run (its
+environment or tool missing, or the tool failing with a status that is not a findings status), so a
+caller never takes a check that did not run for one that found something. Findings go to stdout.
 
 In edit mode, when the environment variable `CODE_CHECKS_SUMMARY` names a file, the runner also
 writes there a JSON list with one entry per check that ran: the check, its tool, whether it was
@@ -55,11 +57,13 @@ SHELL_SHEBANG: Final = re.compile(r"^#!.*\b(ba)?sh\b")
 CDK_FILES: Final = frozenset({"cdk.json", "cdk.context.json"})
 CONFIG_SUFFIXES: Final = frozenset({".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"})
 TSC_LOCATED: Final = re.compile(r"^(\S.*?)\(\d+,\d+\): (?:error|warning|message) TS\d+:")
+TSC_FINDINGS_EXIT_CODES: Final = frozenset({1, 2})
 TSC_UNLOCATED: Final = re.compile(r"^(?:error|warning|message) TS\d+:")
 TOOL_TIMEOUT_SECONDS: Final = 600
 EXIT_CLEAN: Final = 0
 EXIT_FINDINGS: Final = 1
 EXIT_USAGE: Final = 2
+EXIT_UNRUN: Final = 3
 FINDINGS_EXIT_CODES: Final = frozenset({1})
 SUMMARY_ENV: Final = "CODE_CHECKS_SUMMARY"
 UNPARSED_RULE: Final = "unparsed"
@@ -95,11 +99,12 @@ class Spec:
 
 @dataclasses.dataclass(frozen=True)
 class Outcome:
-    """One check's result: its name, whether it found nothing, and what it printed."""
+    """One check's result: its name, whether it found nothing, what it printed, and whether it ran."""
 
     check: str
     clean: bool
     output: str
+    ran: bool = True
 
 
 # ------------------------------------------------------------------------------------------
@@ -181,16 +186,23 @@ def load_spec() -> Spec:
 # running tools
 
 
-def run_tool(check: str, argv: Sequence[str], cwd: Path = TREE) -> Outcome:
+def run_tool(
+    check: str,
+    argv: Sequence[str],
+    cwd: Path = TREE,
+    findings: frozenset[int] = FINDINGS_EXIT_CODES,
+) -> Outcome:
     """Run one tool and turn its exit status into an outcome.
 
     Args:
         check: The check's name.
         argv: The command.
         cwd: Where to run it.
+        findings: The exit statuses with which the tool reports findings.
 
     Returns:
-        Clean when the tool exits 0; its stdout and stderr otherwise.
+        Clean when the tool exits 0; its stdout and stderr otherwise. One that could not be started,
+        ran out of time or exited with a status outside `findings` did not run.
 
     """
     try:
@@ -203,10 +215,13 @@ def run_tool(check: str, argv: Sequence[str], cwd: Path = TREE) -> Outcome:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        return Outcome(check, clean=False, output=f"running {argv[0]} failed: {error}")
+        return Outcome(check, clean=False, output=f"running {argv[0]} failed: {error}", ran=False)
     if completed.returncode == 0:
         return Outcome(check, clean=True, output="")
-    return Outcome(check, clean=False, output=(completed.stdout + completed.stderr).strip())
+    output = (completed.stdout + completed.stderr).strip()
+    if completed.returncode in findings:
+        return Outcome(check, clean=False, output=output)
+    return Outcome(check, clean=False, output=f"exited with status {completed.returncode}\n{output}", ran=False)
 
 
 def _guarded(check: str, produce: Callable[[], list[Outcome]]) -> list[Outcome]:
@@ -223,7 +238,7 @@ def _guarded(check: str, produce: Callable[[], list[Outcome]]) -> list[Outcome]:
     try:
         return produce()
     except CheckEnvironmentError as error:
-        return [Outcome(check, clean=False, output=f"no environment: {error}")]
+        return [Outcome(check, clean=False, output=f"no environment: {error}", ran=False)]
 
 
 def _git(*args: str) -> str | None:
@@ -804,7 +819,7 @@ def tsc_project(tsconfig: Path) -> Outcome:
     info = TREE / "node_modules" / ".cache" / "code-checks" / f"{digest}.tsbuildinfo"
     info.parent.mkdir(parents=True, exist_ok=True)
     argv = [str(tsc), "--noEmit", "--pretty", "false", "--incremental", "--tsBuildInfoFile", str(info), "-p", rel]
-    return run_tool(f"tsc -p {rel}", argv)
+    return run_tool(f"tsc -p {rel}", argv, findings=TSC_FINDINGS_EXIT_CODES)
 
 
 def tsc_projects() -> list[Path]:
@@ -840,7 +855,11 @@ def tsc_check(mode: str, files: Sequence[str]) -> list[Outcome]:
     edited_project = [nearest] if nearest is not None else []
     projects = tsc_projects() if mode == "commit" else edited_project
     outcomes = [tsc_project(project) for project in projects]
-    unrun = [outcome for outcome in outcomes if not outcome.clean and not diagnostic_blocks(outcome.output)]
+    unrun = [
+        dataclasses.replace(outcome, ran=False)
+        for outcome in outcomes
+        if not outcome.clean and (not outcome.ran or not diagnostic_blocks(outcome.output))
+    ]
     own = diagnostics_in(outcomes, files)
     return [*unrun, Outcome(f"tsc ({mode})", clean=not own, output=own)] if outcomes else []
 
@@ -980,11 +999,18 @@ def report(outcomes: Iterable[Outcome]) -> int:
         outcomes: The outcomes.
 
     Returns:
-        1 when any check found something, else 0.
+        3 when any check could not run, else 1 when any check found something, else 0.
 
     """
     failed = [outcome for outcome in outcomes if not outcome.clean]
-    sys.stdout.write("".join(f"== {outcome.check} ==\n{outcome.output}\n" for outcome in failed))
+    sys.stdout.write(
+        "".join(
+            f"== {outcome.check}{'' if outcome.ran else ' (could not run)'} ==\n{outcome.output}\n"
+            for outcome in failed
+        ),
+    )
+    if any(not outcome.ran for outcome in failed):
+        return EXIT_UNRUN
     return EXIT_FINDINGS if failed else EXIT_CLEAN
 
 
@@ -1071,7 +1097,7 @@ def main(argv: Sequence[str]) -> int:
         argv: The arguments after the program name.
 
     Returns:
-        0 clean, 1 findings, 2 when `checks.json` cannot be read.
+        0 clean, 1 findings, 2 when `checks.json` cannot be read, 3 when a check could not run.
 
     """
     arguments = parse_arguments(argv)
