@@ -684,7 +684,11 @@ def prettier_command(technology: str, spec: Spec) -> list[str]:
 
 
 def eslint_check(technology: str, mode: str, files: Sequence[str], spec: Spec) -> list[Outcome]:
-    """Run ESLint over the files, or over the tree.
+    """Run ESLint over the files, or over the technology's own source files in the tree.
+
+    Over the tree, ESLint gets the technology's files that git tracks or does not ignore, as the
+    commit hook does: the TypeScript pass the TypeScript files, the JavaScript pass the JavaScript
+    files. Worktrees, dependencies and build output are not the repository's source and stay out.
 
     Args:
         technology: `typescript` or `javascript`.
@@ -693,10 +697,13 @@ def eslint_check(technology: str, mode: str, files: Sequence[str], spec: Spec) -
         spec: The spec.
 
     Returns:
-        One outcome.
+        One outcome, or none when the tree has no source file of the technology.
 
     """
-    targets = ["."] if mode == "all" else list(files)
+    suffixes = TYPESCRIPT_SUFFIXES if technology == "typescript" else JAVASCRIPT_SUFFIXES
+    targets = tracked(suffixes) if mode == "all" else list(files)
+    if not targets:
+        return []
     return [run_tool(f"eslint ({technology})", [*eslint_command(technology, spec), *targets])]
 
 
