@@ -11,6 +11,9 @@ environment the pipeline names, as `cdk synth --context env=<name>` sets it) whe
 set, the cloud assembly in a temporary folder that is deleted afterwards. Before the app
 synthesizes, every rule pack the config names and the app has not added itself is registered
 with `aws_cdk.Validations`, so the app's own acknowledgements apply.
+Each synthesized assembly is also checked by `template_check.py` beside this file, for what AWS
+rejects only when the stack is deployed (EC2 security group texts and cfn-lint errors); each of its
+findings is a finding of the app.
 Nothing is deployed and no AWS credentials are used.
 
 Exit status: 0 when no app has a finding at a level the config fails on, 1 otherwise, and 1 when
@@ -37,6 +40,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
+
+import template_check
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -813,6 +818,7 @@ def check_app_in_process(cdk_json: Path, config: NagConfig) -> tuple[int, str]:
         outcome: SynthOutcome = synthesize(app, config, Path(outdir_name))
         findings: list[Finding] = read_findings(outcome.report)
         lookups_missing: bool = missing_context(outcome.manifest)
+        refused: list[str] = _template_findings(name, Path(outdir_name)) if outcome.error is None else []
     if not findings and outcome.error is not None:
         message: str = f"{name}: synthesis failed: {outcome.error.splitlines()[0]}{_environment_hint()}"
         raise CheckError(message)
@@ -821,7 +827,25 @@ def check_app_in_process(cdk_json: Path, config: NagConfig) -> tuple[int, str]:
         raise CheckError(message)
     failing: list[Finding] = [finding for finding in findings if finding.level in config.fail_on]
     report_text: str = "".join(_format_finding(name, finding) for finding in failing)
-    return (EXIT_FINDINGS if failing else EXIT_CLEAN), report_text
+    report_text += "".join(f"{name}: {line}\n" for line in refused)
+    return (EXIT_FINDINGS if failing or refused else EXIT_CLEAN), report_text
+
+
+def _template_findings(name: str, assembly: Path) -> list[str]:
+    """Check the synthesized templates for what AWS rejects only at deploy (``template_check.py`` beside this file).
+
+    Returns:
+        One line per finding.
+
+    Raises:
+        CheckError: A template check could not run.
+
+    """
+    try:
+        return template_check.findings(assembly)
+    except template_check.TemplateCheckError as error:
+        message: str = f"{name}: the template checks could not run: {error}"
+        raise CheckError(message) from error
 
 
 def _run_in_process(cdk_json: Path, config: NagConfig, result_path: Path) -> int:
