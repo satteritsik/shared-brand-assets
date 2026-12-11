@@ -10,7 +10,8 @@ Every `*.template.json` under the folder is checked in two ways:
   `AWS::EC2::SecurityGroupIngress` and `AWS::EC2::SecurityGroupEgress` resource, is at most 255
   characters from the set EC2 accepts (`a-zA-Z0-9. _-:/()#,@[]+=&;{}!$*`). A value that is not a
   literal string is left to CloudFormation.
-- cfn-lint (`CFN_LINT`, run with `uvx`): every finding at the `Error` level.
+- cfn-lint, its latest release (`CFN_LINT`, run with `uvx`, refreshed so no cached older copy runs):
+  every finding at the `Error` level.
 
 Exit status: 0 when no template has a finding, 1 with one line per finding, and 3 when a check could
 not run (the reason is printed): nothing was found, so nothing passed either.
@@ -32,8 +33,9 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
-CFN_LINT: Final = "cfn-lint==1.51.4"
-"""The cfn-lint release the check runs; raise it deliberately, as for any pinned checker."""
+CFN_LINT: Final = "cfn-lint@latest"
+"""The latest cfn-lint release, so its resource schemas match what CloudFormation accepts today."""
+CFN_LINT_PACKAGE: Final = "cfn-lint"
 CFN_LINT_TIMEOUT_SECONDS: Final = 600
 EXIT_CLEAN: Final = 0
 EXIT_FINDINGS: Final = 1
@@ -142,7 +144,18 @@ def cfn_lint_findings(paths: Sequence[Path]) -> list[str]:
     if uvx is None:
         message: str = f"uvx is not installed, so {CFN_LINT} cannot run"
         raise TemplateCheckError(message)
-    argv: list[str] = [uvx, CFN_LINT, "--format", "json", "--non-zero-exit-code", "none", "--", *map(str, paths)]
+    argv: list[str] = [
+        uvx,
+        "--refresh-package",
+        CFN_LINT_PACKAGE,
+        CFN_LINT,
+        "--format",
+        "json",
+        "--non-zero-exit-code",
+        "none",
+        "--",
+        *map(str, paths),
+    ]
     try:
         completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - list argv, no shell
             argv,
