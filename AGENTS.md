@@ -7,7 +7,7 @@ This repository is indexed by GitNexus as **shared-brand-assets**. Use the GitNe
 
 ## Across repositories
 
-Every SkillSpoke repository is in the GitNexus group `skillspoke`, at its clone's path under `$SKILLSPOKE_APPS`. For work that crosses repositories (an API, an event, a shared library), pass `repo: "@skillspoke/<group path>"` to `gitnexus_query` or `gitnexus_impact`, naming this repository's member, its clone path under `$SKILLSPOKE_APPS` (for example `@skillspoke/personal-agent/SkillSpoke-chat-service`); `gitnexus_group_list` lists the members. The CLI commands are in `.claude/skills/gitnexus/gitnexus-cli/SKILL.md`.
+Every SkillSpoke repository is in the GitNexus group `skillspoke`, at its clone's path under `$SKILLSPOKE_APPS` (one placed outside it, at `<space>/<name>`). For work that crosses repositories (an API, an event, a shared library), pass `repo: "@skillspoke/<group path>"` to `gitnexus_query` or `gitnexus_impact`, naming this repository's member, its group path (for example `@skillspoke/personal-agent/SkillSpoke-chat-service`); `gitnexus_group_list` lists the members. The CLI commands are in `.claude/skills/gitnexus/gitnexus-cli/SKILL.md`.
 
 ## How agents that change code use it
 
@@ -291,10 +291,13 @@ This project uses Agent Teams Workforce (the `agent-teams-workforce` plugin): bo
 specialist agents that run the SDLC through workflow scripts, with maker, checker and approver
 kept separate.
 
-- **SDLC pipelines, workflow scripts, agent taxonomy, teams, full roster:**
-  `AGENT-TEAMS-WORKFORCE.md` at the root of the installed plugin. The installed plugin root is
-  the `installPath` of `agent-teams-workforce@mark-satterfield` in
-  `$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json` (`$CLAUDE_CONFIG_DIR` defaults to
-  `~/.claude`).
+- **How the SDLC pipelines behave** (lanes, steps, statuses, holds, retries, tests, who runs
+  them): `blueprint/` at the root of the installed plugin, starting at `blueprint/README.md`. It
+  is the one authority; a rule about the pipelines stated anywhere else yields to it. Only the
+  owner runs `keeper.py` and `supervisor.py`.
+- **Agent taxonomy, teams, full roster:** `AGENT-TEAMS-WORKFORCE.md` at the root of the installed
+  plugin. The installed plugin root is the `installPath` of
+  `agent-teams-workforce@mark-satterfield` in `$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json`
+  (`$CLAUDE_CONFIG_DIR` defaults to `~/.claude`).
 - **Commands:** the plugin's slash commands, `/agent-teams-workforce:<command>`.
 <!-- END AGENT TEAMS WORKFORCE -->
