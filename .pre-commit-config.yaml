@@ -3,7 +3,7 @@ minimum_pre_commit_version: '3.2.0'
 exclude: ^\.code-checks/
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+    rev: v6.0.0  # the latest tag; `pre-commit autoupdate` moves it to each new release
     hooks:
       - id: check-merge-conflict
       - id: detect-private-key

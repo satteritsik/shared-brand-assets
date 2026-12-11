@@ -26,6 +26,7 @@ on Python 3.12 or later.
 from __future__ import annotations
 
 import argparse
+import datetime
 import importlib
 import importlib.metadata
 import json
@@ -60,12 +61,15 @@ JSII_ERRORS_MODULE: Final = "jsii.errors"
 JSII_ERROR_NAMES: Final = ("JSIIError", "JavaScriptError")
 MINIMUM_CDK_LIB: Final = (2, 257)
 SUPPORTED_CDK_NAG_MAJOR: Final = 3
+# The latest cdk-nag of the supported major: the runner uses cdk-nag 3's aws_cdk.Validations API.
+CDK_NAG_REQUIREMENT: Final = f"cdk-nag>={SUPPORTED_CDK_NAG_MAJOR},<{SUPPORTED_CDK_NAG_MAJOR + 1}"
 MINIMUM_APP_COMMAND_TOKENS: Final = 2
 APP_TIMEOUT_SECONDS: Final = 600
 OVERLAY_INSTALL_TIMEOUT_SECONDS: Final = 300
 CACHE_HOME_VARIABLE: Final = "XDG_CACHE_HOME"
 DEFAULT_CACHE_HOME: Final = Path.home() / ".cache"
 OVERLAY_CACHE_FOLDER: Final = "code-checks"
+OVERLAY_PREFIX: Final = "cdk-nag-3-latest-"
 ACCOUNT_VARIABLE: Final = "CDK_DEFAULT_ACCOUNT"
 REGION_VARIABLE: Final = "CDK_DEFAULT_REGION"
 OUTDIR_VARIABLE: Final = "CDK_OUTDIR"
@@ -120,7 +124,6 @@ type PackFactory = Callable[[object], Plugin]
 class NagConfig:
     """The canonical cdk-nag settings a repository carries."""
 
-    cdk_nag_version: str
     packs: tuple[str, ...]
     fail_on: frozenset[str]
     placeholder_account: str
@@ -250,7 +253,6 @@ def load_config(config_path: Path) -> NagConfig:
         raise CheckError(message)
     placeholder_env: dict[str, object] = {str(key): value for key, value in placeholder.items()}
     return NagConfig(
-        cdk_nag_version=_require_str(raw, "cdk_nag", config_path),
         packs=_require_str_list(raw, "packs", config_path),
         fail_on=frozenset(fail_on),
         placeholder_account=_require_str(placeholder_env, "account", config_path),
@@ -437,18 +439,18 @@ def _installed_version(distribution: str) -> str | None:
         return None
 
 
-def _overlay_folder(config: NagConfig) -> Path:
-    """Return the cache folder of the cdk-nag overlay at the pinned version.
+def _overlay_folder() -> Path:
+    """Return the cache folder of today's cdk-nag overlay.
 
-    Args:
-        config: The cdk-nag config.
+    The folder is named for the UTC day, so a new day installs the latest cdk-nag 3 release.
 
     Returns:
         The folder the overlay is installed into.
 
     """
     cache_home: Path = Path(os.environ.get(CACHE_HOME_VARIABLE) or DEFAULT_CACHE_HOME)
-    return cache_home / OVERLAY_CACHE_FOLDER / f"{CDK_NAG_DISTRIBUTION}-{config.cdk_nag_version}"
+    today: str = datetime.datetime.now(datetime.UTC).date().isoformat()
+    return cache_home / OVERLAY_CACHE_FOLDER / f"{OVERLAY_PREFIX}{today}"
 
 
 def _run_overlay_install(command: Sequence[str], requirement: str) -> None:
@@ -478,15 +480,15 @@ def _run_overlay_install(command: Sequence[str], requirement: str) -> None:
         raise CheckError(message)
 
 
-def _install_overlay(overlay: Path, config: NagConfig) -> None:
-    """Install cdk-nag without dependencies into the overlay folder.
+def _install_overlay(overlay: Path) -> None:
+    """Install the latest cdk-nag 3 without dependencies into the overlay folder.
 
     The install goes to a staging folder that is renamed into place, so concurrent checks never
-    see a half-installed overlay; the loser of a race discards its copy.
+    see a half-installed overlay; the loser of a race discards its copy. The overlays of earlier
+    days are removed once the new one is in place.
 
     Args:
         overlay: The overlay folder.
-        config: The cdk-nag config.
 
     Raises:
         CheckError: If uv is missing or the overlay is not in place afterwards.
@@ -498,17 +500,19 @@ def _install_overlay(overlay: Path, config: NagConfig) -> None:
         raise CheckError(message)
     overlay.parent.mkdir(parents=True, exist_ok=True)
     staging: Path = Path(tempfile.mkdtemp(prefix=f"{overlay.name}.", dir=overlay.parent))
-    requirement: str = f"{CDK_NAG_DISTRIBUTION}=={config.cdk_nag_version}"
     install_command: list[str] = [
         uv_path, "pip", "install", "--quiet", "--no-deps", "--python", sys.executable,
-        "--target", str(staging), requirement,
+        "--target", str(staging), CDK_NAG_REQUIREMENT,
     ]  # fmt: skip
     try:
-        _run_overlay_install(install_command, requirement)
+        _run_overlay_install(install_command, CDK_NAG_REQUIREMENT)
         _move_into_place(staging, overlay)
     finally:
         if staging.exists():
             shutil.rmtree(staging)
+    for earlier in overlay.parent.glob(f"{OVERLAY_PREFIX}*"):
+        if earlier != overlay and earlier.is_dir():
+            shutil.rmtree(earlier, ignore_errors=True)
 
 
 def _move_into_place(staging: Path, overlay: Path) -> None:
@@ -531,11 +535,8 @@ def _move_into_place(staging: Path, overlay: Path) -> None:
         raise CheckError(message) from error
 
 
-def ensure_cdk_nag(config: NagConfig) -> None:
+def ensure_cdk_nag() -> None:
     """Make cdk-nag 3 importable: the environment's own, or the cached overlay.
-
-    Args:
-        config: The cdk-nag config.
 
     Raises:
         CheckError: If the environment's CDK or cdk-nag cannot run the cdk-nag 3 packs.
@@ -558,9 +559,9 @@ def ensure_cdk_nag(config: NagConfig) -> None:
         raise CheckError(message)
     if cdk_nag_version is not None:
         return
-    overlay: Path = _overlay_folder(config)
+    overlay: Path = _overlay_folder()
     if not overlay.is_dir():
-        _install_overlay(overlay, config)
+        _install_overlay(overlay)
     sys.path.append(str(overlay))
 
 
@@ -677,7 +678,7 @@ def synthesize(app: CdkApp, config: NagConfig, outdir: Path) -> SynthOutcome:
     os.chdir(app.folder)
     sys.path.insert(0, str(app.script.parent))
     sys.argv = [str(app.script)]
-    ensure_cdk_nag(config)
+    ensure_cdk_nag()
     install_packs(importlib.import_module(CDK_MODULE), importlib.import_module(CDK_NAG_MODULE), config.packs)
     synth_errors: tuple[type[BaseException], ...] = _synth_errors()
     error_text: str | None = None

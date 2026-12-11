@@ -26,6 +26,7 @@ import argparse
 import concurrent.futures
 import configparser
 import dataclasses
+import datetime
 import hashlib
 import json
 import os
@@ -79,7 +80,11 @@ RULE_PATTERNS: Final[dict[str, re.Pattern[str]]] = {
     "shellcheck": re.compile(r"\^[-^]*\s(SC\d{4})\b"),
     "cdk-nag": re.compile(r"^.+?: [A-Z]+ (\S+) ", re.MULTILINE),
 }
-NODE_TOOLCHAIN: Final = ("eslint", "@eslint/js", "globals", "typescript-eslint", "typescript", "prettier")
+# TypeScript is left to npm, which installs the release typescript-eslint's peer range allows.
+NODE_TOOLCHAIN: Final = ("eslint", "@eslint/js", "globals", "typescript-eslint", "prettier")
+NODE_TOOLCHAIN_PREFIX: Final = "node-latest-"
+LATEST: Final = "latest"
+"""Every checker runs at its latest release; `uvx tool@latest` refreshes the cached copy."""
 
 
 class CheckEnvironmentError(Exception):
@@ -91,8 +96,6 @@ class Spec:
     """What `checks.json` says about this repository."""
 
     technologies: frozenset[str]
-    pins: dict[str, str]
-    node_pins: dict[str, str]
     cdk_apps: tuple[str, ...]
     cdk_app_files: frozenset[str]
 
@@ -170,13 +173,8 @@ def load_spec() -> Spec:
     if not isinstance(parsed, dict):
         message = f"{SPEC_FILE}: expected an object"
         raise TypeError(message)
-    pins: object = parsed.get("pins")
-    node: object = pins.get("node", {}) if isinstance(pins, dict) else None
-    flat_pins = {key: value for key, value in (pins or {}).items() if key != "node"} if isinstance(pins, dict) else pins
     return Spec(
         frozenset(_string_list(parsed.get("technologies"), "technologies")),
-        _string_map(flat_pins, "pins"),
-        _string_map(node, "pins.node"),
         _string_list(parsed.get("cdk_apps", []), "cdk_apps"),
         frozenset(_string_list(parsed.get("cdk_app_files", sorted(CDK_FILES)), "cdk_app_files")),
     )
@@ -357,7 +355,7 @@ def _mypy_targets(files: Sequence[str]) -> list[str]:
     return [rel for rel in files if excluded is None or not excluded.search(rel)]
 
 
-def ruff_checks(mode: str, files: Sequence[str], spec: Spec) -> list[Outcome]:
+def ruff_checks(mode: str, files: Sequence[str], _spec: Spec) -> list[Outcome]:
     """Run `ruff check` and `ruff format`; at commit they fix, elsewhere they only report.
 
     At commit the formatter runs first, so a line it can wrap is wrapped before the lint check
@@ -368,13 +366,13 @@ def ruff_checks(mode: str, files: Sequence[str], spec: Spec) -> list[Outcome]:
     Args:
         mode: `edit`, `commit` or `all`.
         files: The paths to check (all: ignored, the whole tree is checked).
-        spec: The spec.
+        _spec: The spec (unused: ruff needs nothing from it).
 
     Returns:
         The outcomes: three at commit (format, check with fixes, format), two elsewhere.
 
     """
-    ruff = [_uvx(), f"ruff@{spec.pins['ruff']}"]
+    ruff = [_uvx(), f"ruff@{LATEST}"]
     targets = ["."] if mode == "all" else ["--force-exclude", *files]
     if mode == "commit":
         return [
@@ -388,13 +386,13 @@ def ruff_checks(mode: str, files: Sequence[str], spec: Spec) -> list[Outcome]:
     ]
 
 
-def mypy_check(mode: str, files: Sequence[str], spec: Spec) -> list[Outcome]:
-    """Run mypy at the pinned version against the repository's own interpreter and packages.
+def mypy_check(mode: str, files: Sequence[str], _spec: Spec) -> list[Outcome]:
+    """Run the latest mypy against the repository's own interpreter and packages.
 
     Args:
         mode: `edit`, `commit` or `all`.
         files: The paths to check (all: every tracked Python file).
-        spec: The spec.
+        _spec: The spec (unused).
 
     Returns:
         One outcome.
@@ -404,9 +402,9 @@ def mypy_check(mode: str, files: Sequence[str], spec: Spec) -> list[Outcome]:
     if not targets:
         return []
     interpreter = python_environment()
-    mypy = f"mypy@{spec.pins['mypy']}"
-    # The pydantic.mypy plugin in mypy.ini is imported from mypy's own environment.
-    plugin = ["--with", f"pydantic=={spec.pins['pydantic']}"]
+    mypy = f"mypy@{LATEST}"
+    # The pydantic.mypy plugin in mypy.ini is imported from mypy's own environment, refreshed like mypy.
+    plugin = ["--refresh-package", "pydantic", "--with", "pydantic"]
     if interpreter is None:
         return [run_tool("mypy", [_uvx(), *plugin, mypy, *targets])]
     argv = [_uvx(), "--python", str(interpreter), *plugin, mypy, "--python-executable", str(interpreter), *targets]
@@ -546,11 +544,11 @@ def _cache_root() -> Path:
     return Path(base) / "code-checks"
 
 
-def ephemeral_toolchain(spec: Spec) -> Path:
-    """Install, once per pin set, the pinned ESLint and Prettier for a repository with no package.json.
+def ephemeral_toolchain() -> Path:
+    """Install, once a day, the latest ESLint and Prettier for a repository with no package.json.
 
-    Args:
-        spec: The spec, whose `pins.node` names each package's version.
+    The folder is named for the UTC day, so a new day installs the releases of that day; the
+    folders of earlier days are removed once the new one is in place.
 
     Returns:
         The toolchain folder, holding `node_modules`.
@@ -559,9 +557,8 @@ def ephemeral_toolchain(spec: Spec) -> Path:
         CheckEnvironmentError: When npm is missing or the install fails.
 
     """
-    packages = [f"{name}@{spec.node_pins[name]}" for name in NODE_TOOLCHAIN if name in spec.node_pins]
-    key = hashlib.sha256("\n".join(packages).encode()).hexdigest()[:16]
-    folder = _cache_root() / f"node-{key}"
+    packages = [f"{name}@{LATEST}" for name in NODE_TOOLCHAIN]
+    folder = _cache_root() / f"{NODE_TOOLCHAIN_PREFIX}{datetime.datetime.now(datetime.UTC).date().isoformat()}"
     if (folder / "node_modules" / ".bin" / "eslint").exists():
         return folder
     npm = shutil.which("npm")
@@ -580,6 +577,9 @@ def ephemeral_toolchain(spec: Spec) -> Path:
         staging.rename(folder)
     except OSError:
         shutil.rmtree(staging, ignore_errors=True)
+    for earlier in folder.parent.glob(f"{NODE_TOOLCHAIN_PREFIX}*"):
+        if earlier != folder:
+            shutil.rmtree(earlier, ignore_errors=True)
     return folder
 
 
@@ -634,12 +634,11 @@ def _config_copy(toolchain: Path) -> Path:
     return folder / own.name
 
 
-def eslint_command(technology: str, spec: Spec) -> list[str]:
-    """Build the ESLint command: the repository's own ESLint, or the pinned toolchain for JavaScript alone.
+def eslint_command(technology: str) -> list[str]:
+    """Build the ESLint command: the repository's own ESLint, or the latest toolchain for JavaScript alone.
 
     Args:
         technology: `typescript` or `javascript`.
-        spec: The spec.
 
     Returns:
         The command up to the file arguments.
@@ -655,17 +654,16 @@ def eslint_command(technology: str, spec: Spec) -> list[str]:
     if technology == "typescript" or (TREE / "package.json").is_file():
         message = "ESLint is not installed: run `npm ci`"
         raise CheckEnvironmentError(message)
-    toolchain = ephemeral_toolchain(spec)
+    toolchain = ephemeral_toolchain()
     eslint = toolchain / "node_modules" / ".bin" / "eslint"
     return [str(eslint), "--no-warn-ignored", "--config", str(_config_copy(toolchain))]
 
 
-def prettier_command(technology: str, spec: Spec) -> list[str]:
+def prettier_command(technology: str) -> list[str]:
     """Build the Prettier command, resolved like ESLint's.
 
     Args:
         technology: `typescript` or `javascript`.
-        spec: The spec.
 
     Returns:
         The Prettier binary.
@@ -680,10 +678,10 @@ def prettier_command(technology: str, spec: Spec) -> list[str]:
     if technology == "typescript" or (TREE / "package.json").is_file():
         message = "Prettier is not installed: run `npm ci`"
         raise CheckEnvironmentError(message)
-    return [str(ephemeral_toolchain(spec) / "node_modules" / ".bin" / "prettier")]
+    return [str(ephemeral_toolchain() / "node_modules" / ".bin" / "prettier")]
 
 
-def eslint_check(technology: str, mode: str, files: Sequence[str], spec: Spec) -> list[Outcome]:
+def eslint_check(technology: str, mode: str, files: Sequence[str]) -> list[Outcome]:
     """Run ESLint over the files, or over the technology's own source files in the tree.
 
     Over the tree, ESLint gets the technology's files that git tracks or does not ignore, as the
@@ -694,7 +692,6 @@ def eslint_check(technology: str, mode: str, files: Sequence[str], spec: Spec) -
         technology: `typescript` or `javascript`.
         mode: `edit`, `commit` or `all`.
         files: The paths to check.
-        spec: The spec.
 
     Returns:
         One outcome, or none when the tree has no source file of the technology.
@@ -704,10 +701,10 @@ def eslint_check(technology: str, mode: str, files: Sequence[str], spec: Spec) -
     targets = tracked(suffixes) if mode == "all" else list(files)
     if not targets:
         return []
-    return [run_tool(f"eslint ({technology})", [*eslint_command(technology, spec), *targets])]
+    return [run_tool(f"eslint ({technology})", [*eslint_command(technology), *targets])]
 
 
-def prettier_check(technology: str, mode: str, files: Sequence[str], spec: Spec) -> list[Outcome]:
+def prettier_check(technology: str, mode: str, files: Sequence[str]) -> list[Outcome]:
     """Run Prettier over the technology's own source files: it writes at commit and only checks elsewhere.
 
     Prettier formats the JavaScript or TypeScript sources and nothing else: Markdown, YAML, JSON and
@@ -717,7 +714,6 @@ def prettier_check(technology: str, mode: str, files: Sequence[str], spec: Spec)
         technology: `typescript` or `javascript`.
         mode: `edit`, `commit` or `all`.
         files: The paths to check.
-        spec: The spec.
 
     Returns:
         One outcome, or none when the technology has no source file to check.
@@ -729,7 +725,7 @@ def prettier_check(technology: str, mode: str, files: Sequence[str], spec: Spec)
     if not targets:
         return []
     action = "--write" if mode == "commit" else "--check"
-    argv = [*prettier_command(technology, spec), action, "--ignore-unknown", *targets]
+    argv = [*prettier_command(technology), action, "--ignore-unknown", *targets]
     return [run_tool(f"prettier {action} ({technology})", argv)]
 
 
@@ -897,13 +893,13 @@ def is_shell_script(path: Path) -> bool:
     return bool(SHELL_SHEBANG.match(first_line))
 
 
-def shellcheck_check(mode: str, files: Sequence[str], spec: Spec) -> list[Outcome]:
-    """Run shellcheck at its pinned version.
+def shellcheck_check(mode: str, files: Sequence[str], _spec: Spec) -> list[Outcome]:
+    """Run the latest shellcheck.
 
     Args:
         mode: `edit`, `commit` or `all`.
         files: The scripts (all: every tracked shell script).
-        spec: The spec.
+        _spec: The spec (unused).
 
     Returns:
         One outcome, or none when there is no script.
@@ -913,7 +909,7 @@ def shellcheck_check(mode: str, files: Sequence[str], spec: Spec) -> list[Outcom
     scripts = list(files) if mode != "all" else [rel for rel in candidates if is_shell_script(TREE / rel)]
     if not scripts:
         return []
-    argv = [_uvx(), "--from", f"shellcheck-py=={spec.pins['shellcheck-py']}", "shellcheck", *scripts]
+    argv = [_uvx(), "--from", f"shellcheck-py@{LATEST}", "shellcheck", *scripts]
     return [run_tool("shellcheck", argv)]
 
 
@@ -926,11 +922,11 @@ HOOKS: Final[dict[str, tuple[str, CheckRunner]]] = {
     "python-ruff": ("python", ruff_checks),
     "python-mypy": ("python", mypy_check),
     "cdk-nag": ("cdk", lambda mode, files, spec: cdk_nag_check(apps_for_files(mode, files, spec))),
-    "ts-eslint": ("typescript", lambda mode, files, spec: eslint_check("typescript", mode, files, spec)),
-    "ts-prettier": ("typescript", lambda mode, files, spec: prettier_check("typescript", mode, files, spec)),
+    "ts-eslint": ("typescript", lambda mode, files, _spec: eslint_check("typescript", mode, files)),
+    "ts-prettier": ("typescript", lambda mode, files, _spec: prettier_check("typescript", mode, files)),
     "ts-tsc": ("typescript", lambda mode, files, _spec: tsc_check(mode, files)),
-    "js-eslint": ("javascript", lambda mode, files, spec: eslint_check("javascript", mode, files, spec)),
-    "js-prettier": ("javascript", lambda mode, files, spec: prettier_check("javascript", mode, files, spec)),
+    "js-eslint": ("javascript", lambda mode, files, _spec: eslint_check("javascript", mode, files)),
+    "js-prettier": ("javascript", lambda mode, files, _spec: prettier_check("javascript", mode, files)),
     "shellcheck": ("shell", shellcheck_check),
 }
 
