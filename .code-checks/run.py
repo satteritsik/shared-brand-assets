@@ -13,6 +13,9 @@ Each check runs in the repository's own environment: Python tools against the re
 `node_modules`. Exit status: 0 clean, 1 findings, 2 usage error, 3 when a check could not run (its
 environment or tool missing, or the tool failing with a status that is not a findings status), so a
 caller never takes a check that did not run for one that found something. Findings go to stdout.
+At a repository's first commit, which records the content `polyrepo create` rendered, the
+commit hook prints its findings and exits 0: the build of the repository's first Task fixes that
+content.
 
 In edit mode, when the environment variable `CODE_CHECKS_SUMMARY` names a file, the runner also
 writes there a JSON list with one entry per check that ran: the check, its tool, whether it was
@@ -995,14 +998,29 @@ def run_edit(file_argument: str, spec: Spec) -> list[Outcome]:
     return run_hooks(edit_hooks(path, spec), "edit", [rel], narrowed)
 
 
-def report(outcomes: Iterable[Outcome]) -> int:
+def root_commit() -> bool:
+    """Tell whether the commit being made is the repository's first: its branch has no commit yet.
+
+    Returns:
+        True when HEAD names no commit.
+
+    """
+    return _git("rev-parse", "--verify", "-q", "HEAD") is None
+
+
+def report(outcomes: Iterable[Outcome], *, baseline: bool = False) -> int:
     """Print every finding.
 
     Args:
         outcomes: The outcomes.
+        baseline: The commit is the repository's first, which records the content it was
+            rendered with. The build of the repository's first Task fixes that content, so its
+            findings are printed and do not fail this commit. A file a check rewrites still fails
+            it, as pre-commit fails every hook that changes a file.
 
     Returns:
-        3 when any check could not run, else 1 when any check found something, else 0.
+        0 for a baseline, else 3 when any check could not run, else 1 when any check found
+        something, else 0.
 
     """
     failed = [outcome for outcome in outcomes if not outcome.clean]
@@ -1012,6 +1030,10 @@ def report(outcomes: Iterable[Outcome]) -> int:
             for outcome in failed
         ),
     )
+    if baseline and failed:
+        sys.stdout.write("the repository's first commit records its starting content; its first Task fixes these\n")
+    if baseline:
+        return EXIT_CLEAN
     if any(not outcome.ran for outcome in failed):
         return EXIT_UNRUN
     return EXIT_FINDINGS if failed else EXIT_CLEAN
@@ -1114,7 +1136,7 @@ def main(argv: Sequence[str]) -> int:
         write_summary(outcomes)
         return report(outcomes)
     if arguments.mode == "commit":
-        return report(run_hooks([arguments.hook], "commit", arguments.files, spec))
+        return report(run_hooks([arguments.hook], "commit", arguments.files, spec), baseline=root_commit())
     technologies = frozenset(arguments.technologies) or spec.technologies
     hooks = [
         hook
