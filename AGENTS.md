@@ -249,7 +249,9 @@ library, the release script), the agents, skills, plugins and the pipeline.
   files follow the rules below, the tier 2 files go directly to `main`. Carry applicable
   tooling changes forward into `develop` through its integration flow.
 - **Product files** (everything else in this repository): work happens in a git worktree on a
-  `story/ssbd-*` branch from `develop`, with its pull request targeting `develop`. Never commit
+  Task branch `task/<task id>` (or a deploy fix branch
+  `deploy-fix/<repository>-<develop head>-<n>`) cut from `develop`, with its pull request into
+  `develop` opened through `skillspoke-pr`. Never commit
   product files directly on `develop` or `main`. The primary integration tree stays on
   `develop`; `main` is reserved for future releases without a mandatory separate PR. A
   production release procedure is not implemented by these instructions.
