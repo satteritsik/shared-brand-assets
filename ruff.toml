@@ -11,15 +11,15 @@ select = [
     "T10", "T20", "TC", "TD", "TID", "TRY", "UP",
 ]
 ignore = [
-    "incorrect-blank-line-before-class",  # incompatible with D211 (no blank line before class docstring)
-    "multi-line-summary-second-line",  # incompatible with D212 (summary on first line of multi-line docstring)
+    "incorrect-blank-line-before-class-docstring",  # incompatible with D211 (no blank line before class docstring)
+    "multiline-docstring-summary-on-first-line",  # incompatible with D212 (summary on first line of multi-line docstring)
 ]
 
 [lint.per-file-ignores]
 ".claude/skills/**/scripts/*.py" = [
     "T20",
     "suspicious-subprocess-import", "subprocess-without-shell-equals-true", "start-process-with-partial-path",
-    "raise-vanilla-args", "raw-string-in-exception", "f-string-in-exception",
+    "raise-exception-with-message", "string-literal-in-exception", "f-string-in-exception",
     "complex-structure", "too-many-branches", "too-many-locals", "too-many-statements",
 ]
 "**/tests/**/*.py" = ["assert", "magic-value-comparison"]
