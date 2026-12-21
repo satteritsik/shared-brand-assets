@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse hook: block any Bash command that runs keeper.py or supervisor.py.
+# PreToolUse hook: block any Bash command that runs sdlc.py, keeper.py or supervisor.py.
 #
 # Exit 0 = approve
 # Exit 2 = block
@@ -13,7 +13,7 @@
 # simple command is checked for an execution form:
 #   python/python3/pypy [flags] path/keeper.py   python -m [pkg.]keeper
 #   uv run [flags] (python ... | path/keeper.py | -m keeper)
-#   ./keeper.py, ops/x/supervisor.py, $ROOT/.../keeper.py as the command
+#   ./sdlc.py, ./keeper.py, ops/x/supervisor.py, $ROOT/.../keeper.py as the command
 #   bash/sh/zsh -c '<one of those>'
 #   any of those behind env, nohup, timeout, nice, exec, time, command, sudo,
 #   caffeinate, xargs, or VAR=value assignments
@@ -27,9 +27,9 @@ input=$(cat)
 read -r -d '' checker <<'PY' || true
 import json, os, re, shlex, sys
 
-NAMES = ("keeper", "supervisor")
-SCRIPT_RE = re.compile(r"(^|/)(keeper|supervisor)\.py$")
-MENTION_RE = re.compile(r"(keeper|supervisor)\.py")
+NAMES = ("sdlc", "keeper", "supervisor")
+SCRIPT_RE = re.compile(r"(^|/)(sdlc|keeper|supervisor)\.py$")
+MENTION_RE = re.compile(r"(sdlc|keeper|supervisor)\.py")
 PY_RE = re.compile(r"^(python[0-9.]*|pypy[0-9.]*)$")
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 SEPARATORS = {";", ";;", "&", "&&", "|", "||", "|&", "(", ")", "`", "\n"}
@@ -226,10 +226,10 @@ def fallback(text):
     if not MENTION_RE.search(text):
         return False
     ws, tok = r"[ \t]", r"[^ \t\n]"
-    script = rf"({tok}*/)?(keeper|supervisor)\.py({ws}|$|\))"
+    script = rf"({tok}*/)?(sdlc|keeper|supervisor)\.py({ws}|$|\))"
     pats = [
         rf"(^|[ \t/(])(python[0-9.]*|pypy3?)({ws}+-{tok}+)*{ws}+{script}",
-        rf"(^|[ \t/(])(python[0-9.]*|pypy3?)({ws}+-{tok}+)*{ws}+-m{ws}+({tok}+\.)?(keeper|supervisor)({ws}|$)",
+        rf"(^|[ \t/(])(python[0-9.]*|pypy3?)({ws}+-{tok}+)*{ws}+-m{ws}+({tok}+\.)?(sdlc|keeper|supervisor)({ws}|$)",
         rf"(^|[ \t/(])uv{ws}+run({ws}+{tok}+)*{ws}+{script}",
         rf"^{ws}*((env|exec|nohup|time|command|timeout{ws}+{tok}+)({ws}+|$)|[A-Za-z_][A-Za-z0-9_]*={tok}*{ws}+)*{script}",
         r"(launchctl|osascript)",
@@ -256,7 +256,7 @@ if [ "$status" -ne 2 ]; then
 fi
 
 cat >&2 <<'MSG'
-BLOCKED: Only the owner runs `keeper.py` and `supervisor.py`; their real runs are the test of the pipeline.
+BLOCKED: Only the owner runs `sdlc.py`, `keeper.py` and `supervisor.py`; their real runs are the test of the pipeline.
 
 No session or agent runs them, pre-tests them, or rehearses them: no dry runs,
 no runs on scratch copies, no apply:false or replay runs, no stub-dispatcher
